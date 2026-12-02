@@ -62,7 +62,7 @@ void Simulation::resetLBFGSState(int corrections) {
   alglib::minlbfgscreate(corrections, alglibNodeDisplacements, LBFGS_state);
 }
 
-StiffnessPreconditioner *Simulation::preparePreconditioner() {
+StiffnessPreconditioner *Simulation::preparePreconditioner(bool forceRebuild) {
   config.validatePreconditioner();
   if (config.preconditioner == "none") {
     stiffnessPreconditioner.reset();
@@ -72,9 +72,21 @@ StiffnessPreconditioner *Simulation::preparePreconditioner() {
                         ? PreconditionerKind::Diagonal
                         : PreconditionerKind::ExactTangent;
 
-  bool rebuild = !stiffnessPreconditioner ||
+  const auto backend = config.selectedTangentBackend();
+
+  // Create the cache on first use or when the backend changes.
+  if (!stiffnessPreconditioner ||
+      stiffnessPreconditioner->sparseBackend() != backend) {
+    stiffnessPreconditioner = std::make_unique<StiffnessPreconditioner>(backend);
+  }
+
+  // Rebuild on request, when the cache no longer fits the mesh or mode, or
+  // before each solve under the "every" policy.
+  bool rebuild = forceRebuild ||
                  !stiffnessPreconditioner->compatibleWith(mesh, kind) ||
                  config.preconditionerUpdate == "every";
+  // Under adaptive refresh, reuse the cache until displacement since the last
+  // build reaches the configured threshold.
   if (!rebuild && config.preconditionerUpdate == "adaptive") {
     rebuild = stiffnessPreconditioner->maxDisplacementSinceBuild(
                   alglibNodeDisplacements) >=
@@ -86,9 +98,7 @@ StiffnessPreconditioner *Simulation::preparePreconditioner() {
     // guess noise. Large noisy perturbations can make a useful elastic tangent
     // indefinite. The optimizer still evaluates the full noisy initial guess.
     mesh.ensureForces();
-    auto candidate = std::make_unique<StiffnessPreconditioner>(
-        config.selectedTangentBackend());
-    const bool success = candidate->build(mesh, alglibNodeDisplacements, kind);
+    const bool success = stiffnessPreconditioner->build(mesh, alglibNodeDisplacements, kind);
     ++preconditionerStats.builds;
     preconditionerStats.buildMilliseconds +=
         std::chrono::duration<double, std::milli>(
@@ -98,7 +108,6 @@ StiffnessPreconditioner *Simulation::preparePreconditioner() {
       stiffnessPreconditioner.reset();
       return nullptr;
     }
-    stiffnessPreconditioner = std::move(candidate);
   } else {
     ++preconditionerStats.reuses;
   }
@@ -221,9 +230,7 @@ void Simulation::m_minimize() {
   }
 }
 
-void Simulation::m_minimizeWithLBFGS() {
-  timer.Start("LBFGSMinimization");
-  auto *preconditioner = preparePreconditioner();
+SimReport Simulation::runLBFGS(StiffnessPreconditioner *preconditioner, int maxIterations) {
   auto *coordinatePreconditioner =
       preconditioner != nullptr && preconditioner->usesTransformedCoordinates()
           ? preconditioner
@@ -237,9 +244,8 @@ void Simulation::m_minimizeWithLBFGS() {
   }
   const int corrections = std::min<int>(config.LBFGSNrCorrections,
                                        coordinates->length());
-  // https://www.alglib.net/translator/man/manual.cpp.html#sub_minlbfgsrestartfrom
-  // We reset and reuse the state instead of initializing it again
-  // (The hessian is reset and not preserved)
+  // Changing the problem dimension or correction count requires a new ALGLIB
+  // state. Otherwise restart the existing state with fresh L-BFGS history.
   if (LBFGS_state.c_ptr()->n != coordinates->length() ||
       LBFGS_state.c_ptr()->m != corrections) {
     alglib::minlbfgscreate(corrections, *coordinates, LBFGS_state);
@@ -261,7 +267,7 @@ void Simulation::m_minimizeWithLBFGS() {
   // Set termination condition, ei. when is the solution good enough
   // https://www.alglib.net/translator/man/manual.cpp.html#sub_minlbfgssetcond
   alglib::minlbfgssetcond(LBFGS_state, config.LBFGSEpsg, config.LBFGSEpsf,
-                          config.LBFGSEpsx, config.LBFGSMaxIterations);
+                          config.LBFGSEpsx, maxIterations);
   alglib::minlbfgssetxrep(LBFGS_state, true);
 
   // Connect the chosen state to the minimization state
@@ -277,11 +283,59 @@ void Simulation::m_minimizeWithLBFGS() {
     coordinatePreconditioner->transformedToPhysical(transformed,
                                                    alglibNodeDisplacements);
   }
-  FIRENodeDisplacements = Eigen::Map<const VectorXd>(
-      alglibNodeDisplacements.getcontent(), alglibNodeDisplacements.length());
   updateNodePositions(mesh, alglibNodeDisplacements);
   mesh.ensureForces();
-  LBFGSRep = SimReport(LBFGS_report);
+  SimReport result(LBFGS_report);
+  result.nms = 0;
+  return result;
+}
+
+void Simulation::m_minimizeWithLBFGS() {
+  timer.Start("LBFGSMinimization");
+  auto *preconditioner = preparePreconditioner();
+  const bool exactTangent = config.preconditioner == "exactTangent";
+  const bool checkResidual = config.epsR > 0;
+  const int iterationLimit = config.LBFGSMaxIterations;
+  LBFGSRep = runLBFGS(preconditioner, iterationLimit);
+
+  // Experimental recovery. A solver stop above epsR can have causes other
+  // than a stale tangent. Count restarts and recoveries to assess the heuristic.
+  constexpr int maxStallRestarts = 3;
+  int restarts = 0;
+  // Retry only with a usable exact-tangent factor, an unmet force tolerance,
+  // and a refresh policy and restart budget that allow a rebuild.
+  while (exactTangent && preconditioner != nullptr && checkResidual &&
+         config.preconditionerUpdate != "frozen" && mesh.maxForce >= config.epsR &&
+         restarts < maxStallRestarts) {
+    const int reason = LBFGSRep.termType;
+    // Retry stops caused by roundoff or by ALGLIB's energy, step, or
+    // gradient criteria.
+    if (reason != -2 && reason != 1 && reason != 2 && reason != 4 && reason != 7) break;
+    // Apply the iteration cap across the original solve and all restarts.
+    if (iterationLimit > 0 && LBFGSRep.nrIter >= static_cast<size_t>(iterationLimit)) break;
+    const int remaining = iterationLimit > 0 ? iterationLimit - static_cast<int>(LBFGSRep.nrIter) : 0;
+
+    // runLBFGS leaves the mesh at ALGLIB's returned physical iterate. Use it
+    // as the new origin and discard the previous optimizer history.
+    preconditioner = preparePreconditioner(true);
+    if (preconditioner == nullptr) break;
+    auto next = runLBFGS(preconditioner, remaining);
+    next.nrIter += LBFGSRep.nrIter;
+    next.nfev += LBFGSRep.nfev;
+    LBFGSRep = next;
+    ++restarts;
+    ++preconditionerStats.stallRestarts;
+  }
+  if (exactTangent) {
+    ++preconditionerStats.exactTangentSolves;
+    if (checkResidual && !(mesh.maxForce < config.epsR)) {
+      ++preconditionerStats.aboveTolerance;
+    } else if (restarts > 0) {
+      ++preconditionerStats.stallRecoveries;
+    }
+  }
+  FIRENodeDisplacements = Eigen::Map<const VectorXd>(
+      alglibNodeDisplacements.getcontent(), alglibNodeDisplacements.length());
   LBFGSRep.nms = timer.Stop("LBFGSMinimization");
 }
 
@@ -379,13 +433,9 @@ void updateMeshAndComputeForces(DataLink *dataLink, const ArrayType &disp,
   // Since we don't use the x displacement argument in the iteration logger,
   // we just pass default parameter
   iterationLogger(alglib::real_1d_array(), energy, dataLink);
-  // Update pastPlastic count so we can save files when it changes
-  // mesh->resetPastPlasticCount(false);
+  // Record initial-guess statistics here when detailed logging is disabled.
   if (mesh->nrMinFunctionCalls == 0 &&
       !dataLink->s->config.logDuringMinimization) {
-    // Ensure initial-guess stats are computed.
-    // If we log during minimization, these will be updated in the iteration
-    // logger instead
     mesh->updateForceStateAveragesAndPlasticEvents();
     dataLink->s->updateEnergyHistory(false);
   }

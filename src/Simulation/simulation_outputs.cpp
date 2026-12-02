@@ -45,6 +45,8 @@ void Simulation::addCsvColumnRaw(std::string name, CsvGetter getter) {
   if (csvColumnsLocked) {
     throw std::runtime_error("CSV columns cannot change after initialization");
   }
+  // Each output column needs a unique name that can be written as an unquoted
+  // CSV header.
   if (name.empty() || name.find_first_of(",\r\n\"") != std::string::npos || hasCsvColumn(name)) {
     throw std::invalid_argument("Invalid or duplicate CSV column: " + name);
   }
@@ -246,7 +248,7 @@ void Simulation::m_updateProgress() {
     }
     csvFile.flush(); // Update the file on disk
 
-    // Check if we should make a dump
+    // Save once at each displayed 5% milestone after the initial update.
     if (intProgress % 5 == 0 && intProgress != lastDump &&
         firstProgress != intProgress) {
       lastDump = intProgress;
@@ -286,6 +288,8 @@ void Simulation::writeToFile(bool forceWrite, std::string fileName) {
         getOutputPath(simName, dataPath) + "/" + minCsvSubfolder;
 
     if (keepMinFolder) {
+      // Write a periodic diagnostic snapshot when no event snapshot was
+      // triggered.
       if (periodicKeep && !hasPlasticEvents && !hasEnergyDrop) {
         mesh.writeToVtu("", true, VtuFieldLevel::All, "periodicKeep");
       }
@@ -351,6 +355,8 @@ void Simulation::m_writeMesh(bool forceWrite) {
       mesh.nrElements * config.plasticityEventThreshold;
   const bool hasEnergyDrop = -energyHistory.totalEnergyChangeFromInitialGuess >
       config.energyDropThreshold;
+  // Save the initial and final states, scheduled snapshots, and steps with
+  // significant events.
   if (forceWrite || mesh.loadSteps == 1 || mesh.load >= endLoad() || termination.targetsMet ||
       crossedInterval || hasPlasticEvent || hasEnergyDrop) {
     mesh.writeToVtu();
@@ -361,28 +367,24 @@ void Simulation::m_writeDump(bool forceWrite, std::string name) {
   if (!config.writeDumps) {
     return;
   }
-  // When do we create save states?
-  // I'm thinking I want to do one halfway no matter how short the
-  // simulation is, but then outside of that, i'm thinking once per hour is
-  // okay.
   auto now = std::chrono::steady_clock::now();
   auto elapsedSinceLastSave =
       std::chrono::duration_cast<std::chrono::seconds>(now - lastSaveTime);
   double midPointLoad = startLoad + totalLoad / 2;
 
-  // Save every one hours
   static const std::chrono::hours saveFrequency(1);
   const bool makeTargetDump =
       makeDumpAt >= 0.0 &&
       std::abs(mesh.load - makeDumpAt) <= 0.5 * std::abs(loadIncrement);
 
+  // Write at the midpoint, hourly, at the end, or for an explicit request.
   bool shouldSave =
       (mesh.load >= midPointLoad &&
-       !firstSaveDone) || // Check for first save at midpoint
-      (elapsedSinceLastSave >= saveFrequency) || // Hourly save
-      mesh.load >= endLoad() || // Check for final save
-      makeTargetDump ||                          // User-requested load dump
-      forceWrite;                                // Check if forced
+       !firstSaveDone) ||
+      (elapsedSinceLastSave >= saveFrequency) ||
+      mesh.load >= endLoad() ||
+      makeTargetDump ||
+      forceWrite;
 
   if (shouldSave) {
     const bool usingDefaultName = name.empty();
@@ -446,6 +448,7 @@ void Simulation::finishSimulation() {
     {
       cereal::JSONOutputArchive archive(file);
       archive(cereal::make_nvp("termination", termination));
+      archive(cereal::make_nvp("preconditioner", preconditionerStats));
     }
     file.close();
     if (!file) throw std::runtime_error("Cannot write termination summary.");
@@ -520,9 +523,13 @@ void Simulation::loadSimulation(Simulation &s, const std::string &dumpPath,
   if (s.mesh.energyFunction != s.config.energyFunction) {
     throw std::invalid_argument("Cannot change the constitutive model on resume.");
   }
+  // Check material values against the restored mesh, including the effective
+  // bulk modulus.
   if (s.mesh.contiBeta != s.config.conti_beta || s.mesh.bulkModulus != s.config.effectiveContiKappa()) {
     throw std::invalid_argument("Checkpoint material parameters do not match the configuration.");
   }
+  // For indentation, verify that the restored indenter matches both the radius
+  // and contact law.
   if (s.config.usesIndentation() &&
       (s.mesh.indenter.radius != s.config.indenterRadius ||
        s.mesh.indenter.projection != (s.config.indentationContact == "projection"))) {

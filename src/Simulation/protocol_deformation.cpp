@@ -71,6 +71,8 @@ void applyRectangleDisplacement(Mesh &mesh, const Config &config, double amount)
 
 SignedDirection slipDirection(const Config &config, const std::string &token,
                               double sign) {
+  // A slip entry names system 1 or 2 and can include a decimal fraction along
+  // the edge.
   if (token.empty() || (token[0] != '1' && token[0] != '2') ||
       (token.size() > 1 &&
        (token[1] != '.' || token.size() < 3 || token.size() > 11 ||
@@ -127,6 +129,8 @@ Matrix2d repeatedTransform(Matrix2d transform, double count) {
 }
 
 Matrix2d shearPath(const Config &config, const std::vector<SignedDirection> &directions, double load) {
+  // Unsegmented shear and negative loads on a nonrepeating path use the first
+  // direction.
   if (config.segmentLoad == 0 || (!config.repeat && load < 0)) {
     return deformationIncrement(config, directions.front(), load);
   }
@@ -134,6 +138,7 @@ Matrix2d shearPath(const Config &config, const std::vector<SignedDirection> &dir
   double remaining = load;
   if (config.repeat) {
     const double period = config.segmentLoad * directions.size();
+    // The period and the number of cycles must both fit in floating point.
     if (!(period > 0 && period <= DBL_MAX) || std::abs(load) / period > DBL_MAX) {
       throw std::invalid_argument("The loading sequence has an invalid period.");
     }
@@ -179,6 +184,8 @@ bool isAxialDeformation(const Config &config) {
 
 void validateRectangleBoundary(const Config &config) {
   if (!config.usesRectangleBoundary()) {
+    // Rectangle edge settings have no geometric meaning under the other
+    // boundary modes.
     if (!config.drivenEdge.empty() || config.top != "free" || config.bottom != "free" ||
         config.left != "free" || config.right != "free") {
       throw std::invalid_argument("Edge settings require boundary = rectangle.");
@@ -186,6 +193,8 @@ void validateRectangleBoundary(const Config &config) {
     return;
   }
 
+  // Driven rectangle edges need axial loading and a sample with nonzero span in
+  // both directions.
   if (!isAxialDeformation(config) || config.rows < 2 || config.cols < 2) {
     throw std::invalid_argument("Rectangle boundary displacement requires compression or tension "
                                 "on a mesh of at least 2 by 2 nodes.");
@@ -197,18 +206,23 @@ void validateRectangleBoundary(const Config &config) {
   }
   for (const auto &edge : rectangleEdges) {
     const auto dofs = parseFixedDofs(config.*edge.constraint);
+    // An adjacent edge shares a corner with the driven edge and may constrain
+    // only the transverse component there.
     if (edge.normal != driven.normal &&
         (static_cast<int>(dofs) & static_cast<int>(normalDof(driven)))) {
       throw std::invalid_argument(std::string(edge.name) +
           " fixes the driven component at a shared corner.");
     }
   }
+  // Boundary displacement follows one monotonic loading path from a nonnegative
+  // start.
   if (config.repeat || config.segmentLoad != 0 || config.loadIncrement <= 0 ||
       config.startLoad < 0) {
     throw std::invalid_argument("Boundary displacement requires a nonnegative start, a positive "
         "increment, and no loading segments or repetition.");
   }
   const double physicalSpan = driven.span(config) * (triangular ? std::sqrt(3.0) / 2 : 1);
+  // The driven edge must leave a positive gap to the opposite edge.
   if (config.deformation == "compression" &&
       config.startLoad + config.totalLoad >= physicalSpan) {
     throw std::invalid_argument("Final compression displacement must be less than "
@@ -227,6 +241,8 @@ void validateDrivenEdgeConstraint(const Config &config) {
 }
 
 void validateResumedBoundary(const Config &saved, const Config &requested) {
+  // Compare both the saved coefficients and the effective stiffness derived
+  // from them.
   if (saved.conti_beta != requested.conti_beta || saved.conti_kappa != requested.conti_kappa ||
       saved.effectiveContiKappa() != requested.effectiveContiKappa()) {
     throw std::invalid_argument("Cannot change Conti material parameters on resume.");
@@ -238,6 +254,8 @@ void validateResumedBoundary(const Config &saved, const Config &requested) {
     return std::tie(config.deformation, config.boundary, config.indenterRadius,
                     config.indentationContact, config.energyFunction, config.startLoad);
   };
+  // Check indenter settings when either configuration uses indentation,
+  // including a change of deformation mode.
   if ((saved.usesIndentation() || requested.usesIndentation()) && indentation(saved) != indentation(requested)) {
     throw std::invalid_argument("Cannot change indentation geometry or contact on resume.");
   }
@@ -330,6 +348,8 @@ void prepareSimulation(Simulation &simulation, const std::vector<SignedDirection
   } else if (config.boundary == "fixedBottom") {
     mesh.fixNodesInRow(0);
   }
+  // Both anchored boundary modes fix the row and column selected by the first
+  // direction.
   if (simulation.config.boundary == "anchored" ||
       simulation.config.boundary == "periodicAnchored") {
     const SlipRegion &slip = directions.front().slip;
@@ -391,6 +411,7 @@ void applyDeformationToMesh(Mesh &mesh, const Config &config,
     applyAffineLoad(mesh, config, transform);
   } else if (config.deformation == "sequentialSlip") {
     const bool horizontal = step.direction == Direction::Horizontal;
+    // The split must lie strictly inside the edge so both sides contain nodes.
     if (step.slip.index < 1 || step.slip.index >= (horizontal ? mesh.rows : mesh.cols)) {
       throw std::invalid_argument("Missing or invalid sequential slip index.");
     }
@@ -402,6 +423,8 @@ void applyDeformationToMesh(Mesh &mesh, const Config &config,
     bool moved = false;
     for (const NodeId &id : mesh.fixedNodeIds) {
       const int alongEdge = horizontal ? id.row() : id.col();
+      // Move only nodes on the driven edge and on the chosen side of the slip
+      // split.
       if ((horizontal ? id.col() : id.row()) == edge &&
           (alongEdge < step.slip.index) == beforeSplit) {
         mesh[id]->addDisplacement(displacement);

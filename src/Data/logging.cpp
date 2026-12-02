@@ -318,6 +318,7 @@ ElementSnapshot snapshot(const TElement &element) {
   s.pastStepM3Nr = element.pastStepM3Nr;
   s.redQuadrant = element.red_quadrant;
   s.angleNode = element.angleNode;
+  // Record the opposite edge only when the angle corner exists.
   if (element.angleNode >= 0 &&
       element.angleNode < static_cast<int>(element.ghostNodes.size())) {
     const GhostNode &first = element.ghostNodes[(element.angleNode + 1) % 3];

@@ -428,8 +428,8 @@ TEST_CASE("Simulation Save/Load Minimize Determinism With Reconnect") {
   Simulation sim(testConfig, dataPath, true);
   sim.initialize();
 
-  // Add deterministic noise directly to node displacements.
-  rng::setSeed(1234);
+  // This perturbation leads to a rejected edge flip after periodic relaxation.
+  rng::setSeed(1236);
   for (int row = 0; row < sim.mesh.rows; ++row) {
     for (int col = 0; col < sim.mesh.cols; ++col) {
       Node &n = sim.mesh.nodes(row, col);

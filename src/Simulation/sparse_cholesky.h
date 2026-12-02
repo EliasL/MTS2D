@@ -4,6 +4,7 @@
 #include <memory>
 
 enum class SparseBackend { Eigen, Cholmod };
+enum class CholmodOrdering { AmdOrMetis, NesdisOrMetis };
 
 // P (K + shift I) P^T = L L^T. Both backends read the lower triangle.
 // Analyze once, then refactorize matrices with that same sparsity pattern.
@@ -12,7 +13,8 @@ public:
   static bool available(SparseBackend backend);
   static SparseBackend defaultBackend();
   static const char *name(SparseBackend backend);
-  explicit SparseCholesky(SparseBackend backend = defaultBackend());
+  explicit SparseCholesky(SparseBackend backend = defaultBackend(),
+                          CholmodOrdering ordering = CholmodOrdering::AmdOrMetis);
   ~SparseCholesky();
   SparseCholesky(const SparseCholesky &) = delete;
   SparseCholesky &operator=(const SparseCholesky &) = delete;

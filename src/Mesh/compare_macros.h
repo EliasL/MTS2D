@@ -31,6 +31,8 @@ inline void appendValueDiff(std::string *debugMsg, int tabNumber,
   if (!debugMsg) {
     return;
   }
+  // Include both values for scalar and enum fields. Other fields get a
+  // field-name diagnostic.
   if constexpr (std::is_floating_point_v<T> || std::is_integral_v<T> ||
                 std::is_enum_v<T> || std::is_same_v<T, bool>) {
     *debugMsg += std::string(tabNumber, '\t') + fieldName + " differs (lhs=" +

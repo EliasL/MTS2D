@@ -4,6 +4,7 @@
 #include "finite.h"
 
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 #include <Eigen/Sparse>
 
 #include <array>
@@ -136,6 +137,40 @@ Matrix2d nodalDeformationGradientDerivative(const TElement &element,
   return dF;
 }
 
+// Project in deformation-gradient coordinates, before the map to nodal DOFs.
+// Clamping a nodal stiffness would depend on the triangle's shape.
+bool projectedElementStiffness(const TElement &element, const Matrix2d &metricMap,
+                               const MetricEnergyDerivatives &derivatives,
+                               Eigen::Matrix<double, 6, 6> &stiffness) {
+  std::array<Matrix2d, 4> basis;
+  Eigen::Matrix<double, 3, 4> metricJacobian;
+  for (int i = 0; i < 4; ++i) {
+    basis[i].setZero();
+    basis[i].data()[i] = 1;
+    metricJacobian.col(i) = reducedMetricVariation(element.F, metricMap, basis[i]);
+  }
+  Eigen::Matrix4d tangent = metricJacobian.transpose() * derivatives.hessian * metricJacobian;
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j <= i; ++j) {
+      tangent(i, j) += derivatives.gradient.dot(
+          reducedMetricSecondVariation(metricMap, basis[i], basis[j]));
+      if (!finiteValue(tangent(i, j))) return false;
+    }
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> eig(tangent);
+  if (eig.info() != Eigen::Success) return false;
+
+  Eigen::Matrix<double, 4, 6> gradientJacobian;
+  for (int i = 0; i < 6; ++i) {
+    const Matrix2d derivative =
+        nodalDeformationGradientDerivative(element, i / 2, i % 2);
+    gradientJacobian.col(i) = Eigen::Map<const Eigen::Vector4d>(derivative.data());
+  }
+  const Eigen::Matrix<double, 4, 6> modes = eig.eigenvectors().transpose() * gradientJacobian;
+  stiffness = element.getInitArea() *
+              (modes.transpose() * eig.eigenvalues().cwiseMax(0).asDiagonal() * modes);
+  return true;
+}
 
 } // namespace
 
@@ -149,6 +184,7 @@ TangentStiffnessSystem assembleTangentStiffness(const Mesh &inputMesh,
                                                TangentAssembly assembly) {
   TangentStiffnessSystem result;
   const bool diagonalOnly = assembly == TangentAssembly::Diagonal;
+  const bool project = assembly == TangentAssembly::Projected;
 
   Mesh scratch;
   const Mesh *mesh = &inputMesh;
@@ -166,10 +202,14 @@ TangentStiffnessSystem assembleTangentStiffness(const Mesh &inputMesh,
     freeIndexFromNode[id.i][axis] = static_cast<int>(index);
   });
 
-  // Pin one component per unconstrained translation in the full tangent.
+  // On a periodic mesh without contact, leave rigid translations in the
+  // projected system. The positive Cholesky shift lifts their zero modes.
+  const bool shiftOnly = project && mesh->usingPBC && mesh->indenter.radius <= 0;
   std::vector<char> removeDof(static_cast<size_t>(result.nrFullDofs), 0);
   const size_t activeNodes = mesh->activeNodeCount();
-  if (!diagonalOnly && activeNodes > 0) {
+  // Select translation pins only when the sparse system removes its rigid modes
+  // explicitly.
+  if (!diagonalOnly && !shiftOnly && activeNodes > 0) {
     for (int axis = 0; axis < 2; ++axis) {
       const auto &ids = mesh->freeNodesByAxis[axis];
       if (ids.size() == activeNodes) {
@@ -204,16 +244,22 @@ TangentStiffnessSystem assembleTangentStiffness(const Mesh &inputMesh,
     std::array<Matrix2d, 6> dF_dof;
     std::array<Vector3d, 6> dc_dof;
     std::array<int, 6> activeDofByLocal;
+    Eigen::Matrix<double, 6, 6> projected;
+    // Abort the projected assembly if an element has invalid curvature or its
+    // eigenproblem fails.
+    if (project && !projectedElementStiffness(element, metricMap, metricDerivatives, projected)) {
+      return result;
+    }
 
     for (int localNode = 0; localNode < 3; ++localNode) {
       const auto &freeIndices = freeIndexFromNode[static_cast<size_t>(
           element.ghostNodes[localNode].referenceId.i)];
       for (int component = 0; component < 2; ++component) {
         const int localDof = 2 * localNode + component;
-        dF_dof[static_cast<size_t>(localDof)] =
-            nodalDeformationGradientDerivative(element, localNode, component);
-        dc_dof[static_cast<size_t>(localDof)] = reducedMetricVariation(
-            element.F, metricMap, dF_dof[static_cast<size_t>(localDof)]);
+        if (!project) {
+          dF_dof[localDof] = nodalDeformationGradientDerivative(element, localNode, component);
+          dc_dof[localDof] = reducedMetricVariation(element.F, metricMap, dF_dof[localDof]);
+        }
 
         const int fullDof = freeIndices[component];
         activeDofByLocal[localDof] = fullDof < 0 ? -1 : result.fullToActive[fullDof];
@@ -235,17 +281,13 @@ TangentStiffnessSystem assembleTangentStiffness(const Mesh &inputMesh,
           continue;
         }
 
-        const Vector3d d2c_pq = reducedMetricSecondVariation(
-            metricMap, dF_dof[static_cast<size_t>(p)],
-            dF_dof[static_cast<size_t>(q)]);
-        // Element Hessian block d^2E/(du_p du_q), assembled into the active
-        // DOF system after fixed nodes and translational pins have been removed.
-        const double stiffness =
-            area *
-            (dc_dof[static_cast<size_t>(p)].dot(
-                 metricDerivatives.hessian *
-                 dc_dof[static_cast<size_t>(q)]) +
-             metricDerivatives.gradient.dot(d2c_pq));
+        if (project) {
+          triplets.emplace_back(activeP, activeQ, projected(p, q));
+          continue;
+        }
+        const Vector3d d2c_pq = reducedMetricSecondVariation(metricMap, dF_dof[p], dF_dof[q]);
+        const double stiffness = area * (dc_dof[p].dot(metricDerivatives.hessian * dc_dof[q]) +
+                                         metricDerivatives.gradient.dot(d2c_pq));
         if (diagonalOnly) {
           // Compare global indices: on tiny periodic meshes, different local
           // corners can refer to the same physical displacement component.
@@ -265,7 +307,8 @@ TangentStiffnessSystem assembleTangentStiffness(const Mesh &inputMesh,
       // Within contact, differentiate k (R - d) n. At the circle centre
       // the radial direction is singular, so use its limiting normal block.
       Matrix2d hessian = CircularIndenter::stiffness * normal;
-      if (contact.distance > 0) {
+      // The tangential contact curvature is negative inside the obstacle.
+      if (!project && contact.distance > 0) {
         hessian -= CircularIndenter::stiffness * (contact.penetration / contact.distance) *
                    (Matrix2d::Identity() - normal);
       }

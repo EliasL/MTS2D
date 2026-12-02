@@ -44,6 +44,7 @@ void Simulation::setReversibilityResult(bool reversible, double distance) {
 }
 
 void Simulation::computeParticipationFraction() {
+  // Participation is defined only for a pair of minimization snapshots.
   if (beforeMinimization.displacements.empty() ||
       afterMinimization.displacements.empty()) {
     participationFraction = 0;
@@ -56,6 +57,7 @@ void Simulation::computeParticipationFraction() {
   }
 
   const size_t expectedSize = 2 * nodeCount;
+  // Both snapshots must store two displacement components per grid node.
   if (beforeMinimization.displacements.size() != expectedSize ||
       afterMinimization.displacements.size() != expectedSize) {
     throw std::runtime_error(DebugLog::formatDisplacementSnapshotPairSizeError(
@@ -90,6 +92,7 @@ void Simulation::computeParticipationFraction() {
 }
 
 void Simulation::computeM3ParticipationFraction() {
+  // M3 participation also needs a pair of minimization snapshots.
   if (beforeMinimization.displacements.empty() ||
       afterMinimization.displacements.empty()) {
     m3ParticipationFraction = 0;
@@ -102,6 +105,8 @@ void Simulation::computeM3ParticipationFraction() {
   }
 
   const size_t expectedSize = 2 * nodeCount;
+  // The displacement snapshots must use the same grid indexing as the M3
+  // participation calculation.
   if (beforeMinimization.displacements.size() != expectedSize ||
       afterMinimization.displacements.size() != expectedSize) {
     throw std::runtime_error(DebugLog::formatDisplacementSnapshotPairSizeError(
@@ -284,6 +289,7 @@ void Simulation::addReversibilityCsvColumns() {
 }
 
 bool Simulation::checkReversibility(const DeformationStep &forwardStep, double eps) {
+  // Saving representative elastic states requires a positive retention limit.
   if (config.saveElasticReversibilityStates &&
       config.maximumSavedElasticReversibilityStates <= 0) {
     throw std::invalid_argument(

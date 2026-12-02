@@ -49,6 +49,8 @@ bool StepTermination::reached(const Config &config) const {
 void StepTermination::record(const Config &config, double beforeEnergy,
                              double finalEnergy, double guessEnergy,
                              double increment) {
+  // Classify the energy change only for finite energies over a positive load
+  // increment.
   if (!finiteValue(beforeEnergy) || !finiteValue(finalEnergy) ||
       !finiteValue(guessEnergy) || !finiteValue(increment) || increment <= 0) {
     throw std::runtime_error("Nonfinite energy or invalid completed step.");

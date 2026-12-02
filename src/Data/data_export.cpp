@@ -246,6 +246,8 @@ void clearOutputFolder(std::string name, std::string dataPath) {
     }
 
     for (const auto &entry : fs::directory_iterator(path)) {
+      // Preserve the supplied mesh so a rerun can use the same starting
+      // geometry.
       if (entry.is_regular_file() && entry.path().filename() != "initialMesh.vtu") {
         std::string extension = entry.path().extension().string();
         if (std::find(extensionsToDelete.begin(), extensionsToDelete.end(),

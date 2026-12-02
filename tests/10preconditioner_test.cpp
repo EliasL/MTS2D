@@ -1,6 +1,7 @@
 #include "Simulation/simulation.h"
 #include "Simulation/stiffness_preconditioner.h"
 #include "run/doctest.h"
+#include <Eigen/Eigenvalues>
 #include <cmath>
 #include <algorithm>
 
@@ -127,6 +128,7 @@ TEST_CASE("Tangent preparation time is cumulative across reuse, rebuilds and res
   CHECK(restored.preconditionerStatistics().buildMilliseconds == rebuilt);
   CHECK(restored.preconditionerStatistics().builds == 2);
   CHECK(restored.preconditionerStatistics().reuses == 1);
+  CHECK(restored.preconditionerStatistics().exactTangentSolves == 3);
   restored.applyLoadStepToGuess();
   restored.minimize(false);
   const double resumed = restored.preconditionerStatistics().buildMilliseconds;
@@ -179,6 +181,41 @@ TEST_CASE("Assembled tangent matches finite differences of physical forces") {
       CHECK((predicted - difference).norm() / predicted.norm() < 1e-5);
     }
   }
+}
+
+TEST_CASE("Projected tangent retains stable curvature and removes negative shear curvature") {
+  Mesh mesh(4, 4, 1, 0, true, "major", "contiSquare", 4);
+  const auto raw = assembleTangentStiffness(mesh);
+  const auto projected = assembleTangentStiffness(mesh, TangentAssembly::Projected);
+  REQUIRE(raw.valid);
+  REQUIRE(projected.valid);
+  REQUIRE(projected.nrActiveDofs == mesh.freeDofCount());
+  Eigen::MatrixXd restricted(raw.nrActiveDofs, raw.nrActiveDofs);
+  for (int i = 0; i < raw.nrActiveDofs; ++i) {
+    for (int j = 0; j < raw.nrActiveDofs; ++j) {
+      restricted(i, j) = projected.stiffness.coeff(raw.activeToFull[i], raw.activeToFull[j]);
+    }
+  }
+  CHECK(Eigen::MatrixXd(raw.stiffness).isApprox(restricted, 1e-12));
+  Eigen::MatrixXd translations = Eigen::MatrixXd::Zero(projected.nrActiveDofs, 2);
+  mesh.forEachFreeDof([&](size_t index, const NodeId &, int axis) {
+    translations(projected.fullToActive[index], axis) = 1;
+  });
+  CHECK((projected.stiffness * translations).norm() < 1e-11);
+
+  mesh.applyTransformation(getShear(0.30));
+  const auto sheared = assembleTangentStiffness(mesh);
+  const auto regularized = assembleTangentStiffness(mesh, TangentAssembly::Projected);
+  REQUIRE(sheared.valid);
+  REQUIRE(regularized.valid);
+  const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> before(
+      Eigen::MatrixXd(sheared.stiffness), Eigen::EigenvaluesOnly);
+  const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> after(
+      Eigen::MatrixXd(regularized.stiffness), Eigen::EigenvaluesOnly);
+  REQUIRE(before.info() == Eigen::Success);
+  REQUIRE(after.info() == Eigen::Success);
+  CHECK(before.eigenvalues().minCoeff() < -1e-3);
+  CHECK(after.eigenvalues().minCoeff() >= -1e-11);
 }
 
 TEST_CASE("Diagonal assembly matches the full tangent without its translation pins") {
@@ -278,10 +315,12 @@ TEST_CASE("Transformed gradient differentiates the unchanged physical energy") {
   auto origin = displacements(mesh);
   StiffnessPreconditioner preconditioner;
   REQUIRE(preconditioner.build(mesh, origin));
-  REQUIRE(preconditioner.diagonalShift() == 0);
+  const auto projected = assembleTangentStiffness(mesh, TangentAssembly::Projected);
+  REQUIRE(projected.valid);
+  CHECK(preconditioner.diagonalShift() == doctest::Approx(1e-6 * projected.stiffness.diagonal().mean()));
   alglib::real_1d_array z;
   preconditioner.physicalToTransformed(origin, z);
-  CHECK(z.length() == origin.length() - 2);
+  CHECK(z.length() == origin.length());
   for (int i = 0; i < z.length(); ++i) {
     z[i] = 1e-3 * std::sin(i + 0.2);
   }
@@ -440,6 +479,11 @@ TEST_CASE("Tangent backend survives legacy checkpoint restart and config overrid
   REQUIRE(begin != std::string::npos);
   REQUIRE(end != std::string::npos);
   legacy.erase(begin, end + std::string("</tangentBackend>").size() - begin);
+  const auto statsBegin = legacy.find("<exactTangentSolves>");
+  const auto statsEnd = legacy.find("</aboveTolerance>");
+  REQUIRE(statsBegin != std::string::npos);
+  REQUIRE(statsEnd != std::string::npos);
+  legacy.erase(statsBegin, statsEnd + std::string("</aboveTolerance>").size() - statsBegin);
 
   const fs::path folder = fs::path("test_data") / "backend_restart_inputs";
   fs::create_directories(folder);
@@ -460,6 +504,7 @@ TEST_CASE("Tangent backend survives legacy checkpoint restart and config overrid
     Simulation replay;
     loadFromFile(dump, replay);
     CHECK(replay.config.tangentBackend == "eigen");
+    CHECK(replay.preconditionerStatistics().exactTangentSolves == 0);
     replay.initializeLoadedStateWithoutOutput();
     replay.applyDeformation({Direction::Horizontal, 1e-4});
     replay.minimize(false);

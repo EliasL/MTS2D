@@ -74,6 +74,8 @@ double pointCellDistanceSquared(const Vector2d &p,
                                        const Matrix2d &cellBasis,
                                        const Matrix2d &cellBasisInverse) {
   const Vector2d q = cellBasisInverse * p;
+  // The inverse basis maps the periodic cell to the unit square, including its
+  // boundary.
   if (q.x() >= 0.0 && q.x() <= 1.0 && q.y() >= 0.0 && q.y() <= 1.0) {
     return 0.0;
   }
@@ -113,6 +115,8 @@ Vector2i canonicalPeriodicShift(const Node &node,
 Vector2i checkedCellShift(int cellX, int cellY, int rows, int cols) {
   const long long x = static_cast<long long>(cellX) * cols;
   const long long y = static_cast<long long>(cellY) * rows;
+  // Check both image components before narrowing the combined shift to mesh
+  // indices.
   if (x < INT_MIN ||
       x > INT_MAX ||
       y < INT_MIN ||
@@ -159,6 +163,8 @@ void validatePeriodicTopology(const std::vector<DelaunayFace> &faces,
     for (int k = 0; k < 3; ++k) {
       ids[k] = vertices[face[k]].refNodeIndex;
     }
+    // Different periodic images of one node cannot supply distinct triangle
+    // vertices.
     if (ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0]) {
       std::string detail;
       for (int k = 0; k < 3; ++k) {
@@ -274,14 +280,19 @@ bool reconnectConstrained(Mesh &mesh) {
     const auto &left = faces[first.face], &right = faces[second.face];
     const auto a = left[first.start], b = left[(first.start + 1) % 3], c = left[(first.start + 2) % 3];
     const auto &rightB = right[second.start], &rightA = right[(second.start + 1) % 3];
+    // Match the reversed endpoints and require the same image shift at both
+    // ends of the edge.
     if (a.refNodeIndex != rightA.refNodeIndex || b.refNodeIndex != rightB.refNodeIndex ||
         (a.periodicShift - rightA.periodicShift) != (b.periodicShift - rightB.periodicShift)) {
       throw std::runtime_error("Constrained Delaunay found inconsistent shared edge orientations.");
     }
     auto d = right[(second.start + 2) % 3];
     d.periodicShift += a.periodicShift - rightA.periodicShift;
+    // Skip a replacement diagonal that would repeat a node or create a
+    // duplicate edge.
     if (c.refNodeIndex == d.refNodeIndex || incidence.count(imageEdge(c, d))) continue;
     const Vector2d origin = Vector2d::Zero(), pb = relative(a, b), pc = relative(a, c), pd = relative(a, d);
+    // Both replacement faces must keep their orientation after the flip.
     if (orient(pc, pd, pb) <= 0 || orient(pd, pc, origin) <= 0) continue;
     const double scale = std::max({pb.squaredNorm(), pc.squaredNorm(), pd.squaredNorm()});
     // Retain the present diagonal within roundoff of a cocircular tie.
@@ -303,10 +314,13 @@ bool reconnectConstrained(Mesh &mesh) {
 } // namespace
 
 bool Mesh::reconnectDelaunay() {
+  // The periodic rebuild needs a complete grid with at least three nodes along
+  // each axis.
   if (!usingPBC || nrElements != 2 * rows * cols || std::min(rows, cols) < 3) {
     return reconnectConstrained(*this);
   }
   const Matrix2d physicalLattice = currentDeformation * latticeBasis;
+  // Wrapping nodes requires an invertible, finite current lattice basis.
   if (!physicalLattice.allFinite() ||
       std::abs(physicalLattice.determinant()) <= 1e-14) {
     throw std::runtime_error(
@@ -348,6 +362,8 @@ bool Mesh::reconnectDelaunay() {
           canonicalPeriodicShift(node, physicalLatticeInverse, rows, cols);
       const Vector2d canonicalPosition =
           node.pos() + physicalLattice * canonicalShift.cast<double>();
+      // Verify that the wrapped position lies in the current cell within
+      // numerical tolerance.
       if (pointCellDistanceSquared(canonicalPosition, cellBasis,
                                    cellBasisInverse) >
           1e-18 * cellBasis.squaredNorm()) {

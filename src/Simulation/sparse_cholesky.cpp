@@ -55,6 +55,8 @@ struct SparseCholesky::Impl {
     b.dtype = CHOLMOD_DOUBLE;
     const int ok = cholmod_solve2(system, factor, &b, nullptr, &x, nullptr,
                                  &y, &e, &common);
+    // A successful solve must return a dense result with a clean CHOLMOD
+    // status.
     if (!ok || common.status != CHOLMOD_OK || !x) {
       throw std::runtime_error("CHOLMOD triangular solve failed.");
     }
@@ -62,7 +64,8 @@ struct SparseCholesky::Impl {
   }
 #endif
 
-  explicit Impl(SparseBackend selected) : backend(selected) {
+  explicit Impl(SparseBackend selected, [[maybe_unused]] CholmodOrdering ordering)
+      : backend(selected) {
     if (!SparseCholesky::available(selected)) {
       throw std::invalid_argument("Requested sparse Cholesky backend is unavailable.");
     }
@@ -72,9 +75,9 @@ struct SparseCholesky::Impl {
       common.supernodal = CHOLMOD_SUPERNODAL;
       common.final_ll = 1;
       common.print = 0;
-      // Compare AMD and nested dissection rather than assuming one is best.
       common.nmethods = 2;
-      common.method[0].ordering = CHOLMOD_AMD;
+      common.method[0].ordering = ordering == CholmodOrdering::NesdisOrMetis
+                                      ? CHOLMOD_NESDIS : CHOLMOD_AMD;
       common.method[1].ordering = CHOLMOD_METIS;
     }
 #endif
@@ -120,12 +123,13 @@ const char *SparseCholesky::name(SparseBackend backend) {
   return backend == SparseBackend::Eigen ? "eigen" : "cholmod";
 }
 
-SparseCholesky::SparseCholesky(SparseBackend backend)
-    : impl(std::make_unique<Impl>(backend)) {}
+SparseCholesky::SparseCholesky(SparseBackend backend, CholmodOrdering ordering)
+    : impl(std::make_unique<Impl>(backend, ordering)) {}
 SparseCholesky::~SparseCholesky() = default;
 
 void SparseCholesky::analyzePattern(const Matrix &matrix) {
   impl->ready = false;
+  // Both backends consume compressed column indices during symbolic analysis.
   if (matrix.rows() == 0 || matrix.rows() != matrix.cols() || !matrix.isCompressed()) {
     throw std::invalid_argument("Sparse Cholesky requires a nonempty compressed square matrix.");
   }
@@ -147,6 +151,8 @@ void SparseCholesky::analyzePattern(const Matrix &matrix) {
 
 bool SparseCholesky::factorize(const Matrix &matrix, double shift) {
   impl->ready = false;
+  // Numeric factorization needs the analyzed dimensions and a finite,
+  // nonnegative shift.
   if (impl->n == 0 || matrix.rows() != impl->n || matrix.cols() != impl->n ||
       !matrix.isCompressed() || !finiteValue(shift) || shift < 0) {
     throw std::invalid_argument("Invalid sparse Cholesky factorization input.");

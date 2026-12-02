@@ -81,6 +81,8 @@ Checkpoint latestCheckpoint(const fs::path &dumps, std::optional<double> lastLoa
   std::vector<Candidate> candidates;
   for (const auto &entry : fs::directory_iterator(dumps)) {
     const auto name = entry.path().filename().string();
+    // Only native compressed checkpoint files are candidates for automatic
+    // resume.
     if (!(name.rfind("checkpoint_", 0) == 0 || name.rfind("dump_l", 0) == 0) ||
         name.size() < 7 || name.substr(name.size() - 7) != ".xml.gz") continue;
     candidates.push_back({entry.path(), namedLoadBounds(name)});
@@ -104,6 +106,8 @@ Checkpoint latestCheckpoint(const fs::path &dumps, std::optional<double> lastLoa
     loadFromFile(file.path.string(), *candidate);
     const double load = candidate->mesh.load;
     inspected.emplace_back(candidate->mesh.loadSteps, load);
+    // Use the filename to prioritize checkpoints only while the stored loads
+    // agree with it.
     if (file.bounds && !(file.bounds->lower <= load && load <= file.bounds->upper))
       namesMatch = false;
     if (!latest || candidate->mesh.loadSteps > latest->mesh.loadSteps) {
@@ -117,6 +121,8 @@ Checkpoint latestCheckpoint(const fs::path &dumps, std::optional<double> lastLoa
     }
   };
   for (const auto &file : candidates) {
+    // Skip a checkpoint only if its trusted name puts it below the latest
+    // inspected load.
     if (lastLoad && namesMatch && latest && file.bounds && file.bounds->upper < latest->mesh.load) {
       skipped.push_back(&file);
     } else {
@@ -129,6 +135,7 @@ Checkpoint latestCheckpoint(const fs::path &dumps, std::optional<double> lastLoa
   const auto inconsistent = [](const auto &left, const auto &right) {
     return left.first == right.first ? left.second != right.second : left.second >= right.second;
   };
+  // Reopen skipped candidates if either naming assumption fails.
   if (!namesMatch || std::adjacent_find(inspected.begin(), inspected.end(), inconsistent) != inspected.end()) {
     for (const auto *file : skipped) inspect(*file);
   }
@@ -156,6 +163,8 @@ void runSimulationFolder(const std::string &path, bool resume, double makeDumpAt
     std::ifstream stream(summary);
     cereal::JSONInputArchive archive(stream);
     archive(cereal::make_nvp("termination", termination));
+    // Both a reached stopping target and the final scheduled load mark a
+    // completed run.
     if (termination.targetsMet ||
         simulationAlreadyComplete(config.name, outputRoot, config.startLoad + config.totalLoad))
       throw SimulationAlreadyComplete("Simulation already complete");

@@ -373,7 +373,8 @@ private:
   void restoreMeshCheckpoint();
   bool updateIndenterConstraints(bool releasePrevious);
   void resetLBFGSState(int corrections);
-  StiffnessPreconditioner *preparePreconditioner();
+  StiffnessPreconditioner *preparePreconditioner(bool forceRebuild = false);
+  SimReport runLBFGS(StiffnessPreconditioner *preconditioner, int maxIterations);
   void saveLoadingStepReplayCheckpoint(const DeformationStep &step);
   void restoreLoadingStepReplayCheckpoint();
 

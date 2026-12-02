@@ -78,6 +78,8 @@ void handleInputArgs(int argc, char *argv[]) {
     }
   }
   if (!meshPreviewPath.empty()) {
+    // Mesh preview takes a configuration and a VTU destination outside the run
+    // and resume modes.
     if (optind != argc || configPath.empty() || !dumpPath.empty() || !outputPath.empty() ||
         resume || forceReRun || makeDumpAt != -1.0) {
       throw std::invalid_argument("--preview-mesh requires only -c and a VTU destination.");
@@ -86,6 +88,8 @@ void handleInputArgs(int argc, char *argv[]) {
     return;
   }
   if (optind < argc) {
+    // Managed run folders and explicit configuration, dump, or output paths are
+    // separate entry points.
     if (optind + 1 != argc || !configPath.empty() || !dumpPath.empty() || !outputPath.empty())
       throw std::invalid_argument("Use one run folder or explicit -c/-d/-o arguments");
     runSimulationFolder(argv[optind], resume, makeDumpAt);
@@ -169,6 +173,7 @@ void handleInputArgs(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  // MTSManager probes build capabilities with standalone flags.
   if (argc == 2 && std::string_view(argv[1]) == "--supports-constrained-delaunay") return 0;
   if (argc == 2 && std::string_view(argv[1]) == "--supports-conti-2-phase") return 0;
   if (argc == 2 && std::string_view(argv[1]) == "--supports-triangular-cubic") return 0;

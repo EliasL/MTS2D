@@ -147,6 +147,7 @@ private:
     if constexpr (Archive::is_loading::value) {
       partialConstraint = 0;
       if (ar.getNodeName() != nullptr) ar(MAKE_NVP(partialConstraint));
+      // A fully fixed node cannot also carry a partial-axis constraint.
       if (partialConstraint < 0 || partialConstraint > 2 ||
           (fixedNode && partialConstraint != 0)) {
         throw std::invalid_argument("Invalid node constraints in checkpoint.");

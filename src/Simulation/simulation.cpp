@@ -50,6 +50,7 @@ Simulation::Simulation(Config config_, std::string _dataPath,
   mesh.setSimNameAndDataPath(simName, dataPath);
   addDefaultCsvColumns();
 
+  // Protect completed output unless the caller explicitly requests a rerun.
   if (simulationAlreadyComplete(simName, dataPath, endLoad()) &&
       !config.forceReRun) {
     throw SimulationAlreadyComplete("Simulation already complete");
@@ -337,6 +338,8 @@ void Simulation::minimize(bool reconnect) {
 }
 
 bool Simulation::tryAdjustedMinimization(bool reconnect) {
+  // Recovery needs a saved pre-step state and an L-BFGS solve with a fixed set
+  // of contact constraints.
   if (debugReplayActive || !loadingStepReplayCheckpoint.valid ||
       config.minimizer != "LBFGS" || mesh.indenter.projection) {
     return false;
@@ -346,6 +349,8 @@ bool Simulation::tryAdjustedMinimization(bool reconnect) {
   const int problemDimension = alglibNodeDisplacements.length();
   constexpr int minimumCorrections = 3;
   const int maximumCorrections = std::min(25, problemDimension);
+  // Skip recovery when the feasible history sizes offer no alternative to the
+  // failed solve.
   if (maximumCorrections < minimumCorrections ||
       (maximumCorrections == minimumCorrections &&
        originalCorrections == minimumCorrections)) {
@@ -364,6 +369,8 @@ bool Simulation::tryAdjustedMinimization(bool reconnect) {
   int higher = center + 1;
   int lower = center - 1;
   while (higher <= maximumCorrections || lower >= minimumCorrections) {
+    // Try the nearest remaining history size, favoring a larger history on
+    // ties.
     const bool tryHigher = higher <= maximumCorrections &&
                            (lower < minimumCorrections ||
                             higher - center <= center - lower);

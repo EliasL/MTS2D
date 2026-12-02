@@ -652,6 +652,7 @@ void createCollection(const std::string &folderPath,
     // Only process regular files with the given extension.
     if (entry.is_regular_file() && entry.path().extension() == extension) {
       const std::string filename = entry.path().filename().string();
+      // Apply the filename filters before extracting the frame number.
       if (!requiredSubstring.empty() &&
           filename.find(requiredSubstring) == std::string::npos) {
         continue;

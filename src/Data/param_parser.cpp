@@ -125,6 +125,8 @@ SparseBackend Config::selectedTangentBackend() const {
 
 void Config::validatePreconditioner() const {
   selectedTangentBackend();
+  // Validate the solver mode and its refresh policy independently of the
+  // sparse backend.
   if (preconditioner != "none" && preconditioner != "exactTangent" &&
       preconditioner != "diagonal") {
     throw std::invalid_argument(
@@ -135,6 +137,7 @@ void Config::validatePreconditioner() const {
     throw std::invalid_argument(
         "preconditionerUpdate must be adaptive, every, or frozen.");
   }
+  // Adaptive refresh needs a finite, positive displacement scale.
   if (!(preconditionerDisplacementThreshold > 0 &&
         preconditionerDisplacementThreshold <= DBL_MAX)) {
     throw std::invalid_argument(
@@ -334,6 +337,7 @@ void getValue(const std::map<std::string, std::string> &configMap,
   } else if constexpr (std::is_same_v<T, std::string>) {
     variable = value;
   } else if constexpr (std::is_same_v<T, bool>) {
+    // Accept both text and numeric booleans in saved configurations.
     if (value != "true" && value != "false" && value != "1" && value != "0") {
       throw std::invalid_argument(key + " must be true or false.");
     }

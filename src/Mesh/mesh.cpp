@@ -30,6 +30,8 @@ CircularIndenter::Contact CircularIndenter::contact(const Vector2d &position,
                                                    double depth) const {
   const Vector2d centre = unloadedTip + Vector2d(0, radius - depth);
   const Vector2d delta = position - centre;
+  // Only the lower semicircle can contact the sample. Reject points outside its
+  // bounding box first.
   if (delta.y() > 0 || std::abs(delta.x()) >= radius || delta.y() <= -radius) return {};
   const double distance = std::hypot(delta.x(), delta.y());
   if (distance >= radius) return {};
@@ -509,11 +511,15 @@ void Mesh::loadInitialMesh(const std::filesystem::path &path, const std::string 
   for (const auto &point : grid.points) {
     const double y = point[1] / latticeBasis(1, 1);
     const double row = std::round(y);
+    // Resolve the row first because its lattice offset determines the valid
+    // columns.
     if (point[2] != 0 || std::abs(y - row) > 1e-8 || row < 0 || row > ePairRows()) {
       throw std::invalid_argument("Initial mesh points must lie on the configured undeformed lattice.");
     }
     const double x = (point[0] - initialLatticePosition(static_cast<int>(row), 0).x()) / a;
     const double col = std::round(x);
+    // Allow the outermost tile corner so periodic images can be identified
+    // later.
     if (std::abs(x - col) > 1e-8 || col < 0 || col > ePairCols()) {
       throw std::invalid_argument("Initial mesh points must lie on the configured undeformed lattice.");
     }
@@ -542,12 +548,15 @@ void Mesh::loadInitialMesh(const std::filesystem::path &path, const std::string 
       }
       mask |= 1u << (local.x() + 2 * local.y());
     }
+    // A triangle must occupy three distinct corners of its tile.
     if (mask != 7 && mask != 11 && mask != 13 && mask != 14) {
       throw std::invalid_argument("Repeated vertex in initial mesh triangle.");
     }
     const auto [first, second] = getElementIndices(origin.y(), origin.x());
     unsigned int &previous = tileMasks[first / 2];
     const bool major = mask == 7 || mask == 14;
+    // An occupied tile can accept only the complementary half of the same
+    // diagonal.
     if (previous && (previous == 15 || previous == mask ||
                      major != (previous == 7 || previous == 14))) {
       throw std::invalid_argument("Duplicate or overlapping initial mesh triangles.");
@@ -731,6 +740,7 @@ void Mesh::ensureForces() {
 }
 
 void Mesh::ensureGeometry() {
+  // The full update already includes the geometry calculation.
   if (updateState == UpdateState::Geometry ||
       updateState == UpdateState::Full) {
     return;
@@ -850,6 +860,8 @@ void Mesh::updateNodeForce(Node &node) {
   for (size_t e = 0; e < node.elementCount; ++e) {
     const int elIdx = node.connectedElements[e];
     const int nodeIdx = node.nodeIndexInElement[e];
+    // Check both the element index and the node's local corner before reading
+    // its force.
     if (elIdx < 0 || elIdx >= static_cast<int>(elements.size()) ||
         nodeIdx < 0 || nodeIdx >= 3) {
       throw std::runtime_error("updateNodeForce: invalid node connectivity.");
@@ -985,6 +997,8 @@ double freeDisplacementRms(const Mesh &mesh, bool subtractMean,
 } // namespace
 
 double Mesh::rmsDistanceToMesh(const Mesh &other, bool subtractAvgU) const {
+  // The RMS comparison pairs the same free component at each original grid
+  // index.
   if (rows != other.rows || cols != other.cols ||
       freeNodesByAxis != other.freeNodesByAxis) {
     throw std::runtime_error("rmsDistanceToMesh: mesh dimensions or free degrees of freedom differ.");
@@ -1071,6 +1085,8 @@ void accumulateElementAverages(Mesh &mesh, MeshAverageTotals &totals,
                                const TElement &e, const Matrix2d &sigma) {
   const double referenceArea = e.getInitArea();
   const double currentArea = e.area();
+  // Reference and current areas supply the weights for material and spatial
+  // stresses.
   if (!std::isfinite(referenceArea) || referenceArea <= 0.0 ||
       !std::isfinite(currentArea) || currentArea <= 0.0) {
     throw std::runtime_error(
@@ -1103,12 +1119,14 @@ void accumulateElementAverages(Mesh &mesh, MeshAverageTotals &totals,
 }
 
 void publishElementAverages(Mesh &mesh, const MeshAverageTotals &totals) {
+  // Normalize by the element count only when it matches the stored mesh.
   if (mesh.nrElements <= 0 ||
       mesh.elements.size() != static_cast<size_t>(mesh.nrElements)) {
     throw std::runtime_error(
         "Mesh averages require a positive, consistent element count.");
   }
 
+  // Both area totals must be usable as denominators for the stress averages.
   if (!std::isfinite(totals.referenceArea) || totals.referenceArea <= 0.0 ||
       !std::isfinite(totals.currentArea) || totals.currentArea <= 0.0) {
     throw std::runtime_error(

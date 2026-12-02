@@ -59,6 +59,7 @@ template <typename T> std::vector<T> values(const Node &array) {
 size_t count(const Node &piece, const char *name) {
   std::istringstream input{std::string(attribute(piece, name))};
   int number;
+  // A VTU count must consume the entire attribute apart from whitespace.
   if (!(input >> number) || number < 0 || !(input >> std::ws).eof()) {
     throw std::invalid_argument(std::string("Invalid VTU ") + name + ".");
   }
@@ -102,6 +103,7 @@ VtuGrid readVtu(const std::filesystem::path &path, const std::string &expectedSh
   const auto coordinates = values<double>(points);
   const size_t pointCount = count(piece, "NumberOfPoints");
   const size_t cellCount = count(piece, "NumberOfCells");
+  // Check both the declared tuple width and the actual coordinate count.
   if (attribute(points, "NumberOfComponents") != "3" || coordinates.size() != 3 * pointCount) {
     throw std::invalid_argument("VTU requires three coordinates per point.");
   }
@@ -118,6 +120,7 @@ VtuGrid readVtu(const std::filesystem::path &path, const std::string &expectedSh
   }
   int previous = 0;
   for (int offset : grid.offsets) {
+    // Offsets mark exclusive cell ends. Each cell consumes at least one entry.
     if (offset <= previous || static_cast<size_t>(offset) > grid.connectivity.size()) {
       throw std::invalid_argument("Invalid VTU cell offset.");
     }

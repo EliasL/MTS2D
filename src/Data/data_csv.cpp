@@ -313,6 +313,7 @@ std::optional<double> lastCompleteMacroLoad(const std::string &path) {
   const auto dataStart = file.tellg();
   const auto columns = splitLine(header);
   const auto load = std::find(columns.begin(), columns.end(), "load");
+  // Use the CSV as a checkpoint hint only when its load column is unambiguous.
   if (load == columns.end() || std::count(columns.begin(), columns.end(), "load") != 1)
     return std::nullopt;
 

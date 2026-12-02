@@ -615,6 +615,8 @@ template <class Archive> void Mesh::serialize(Archive &ar) {
     contiBeta = 0;
     field = ar.getNodeName();
     if (field && std::string_view(field) == "contiBeta") ar(MAKE_NVP(contiBeta));
+    // Reject unrecognized trailing fields and staggered rows without a
+    // triangular reference.
     if (ar.getNodeName() != nullptr || (staggeredRows && !usesTriangularReference(energyFunction))) {
       throw std::invalid_argument("Invalid mesh layout in checkpoint.");
     }

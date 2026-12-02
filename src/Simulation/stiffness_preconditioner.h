@@ -10,27 +10,37 @@ struct PreconditionerStatistics {
   size_t reuses = 0;
   size_t fallbacks = 0;
   double buildMilliseconds = 0;
+  size_t exactTangentSolves = 0;
+  size_t stallRestarts = 0;
+  size_t stallRecoveries = 0;
+  size_t aboveTolerance = 0;
 
   template <class Archive> void serialize(Archive &ar) {
     ar(cereal::make_nvp("builds", builds), cereal::make_nvp("reuses", reuses),
        cereal::make_nvp("fallbacks", fallbacks),
        cereal::make_nvp("buildMilliseconds", buildMilliseconds));
+    if constexpr (Archive::is_loading::value) {
+      if (ar.getNodeName() == nullptr) return; // Checkpoint predates stall diagnostics.
+    }
+    ar(cereal::make_nvp("exactTangentSolves", exactTangentSolves),
+       cereal::make_nvp("stallRestarts", stallRestarts),
+       cereal::make_nvp("stallRecoveries", stallRecoveries),
+       cereal::make_nvp("aboveTolerance", aboveTolerance));
   }
 };
 
 enum class PreconditionerKind { ExactTangent, Diagonal };
 
-// The exact mode uses Sylvain's sparse change of coordinates. Ignoring the
-// sparse permutation:
-// K + shift I = L L^T, z = L^T (u - origin), grad_z = L^-1 grad_u.
-// The factor stays fixed throughout one minimization; the physical energy and
-// forces are still evaluated by the usual mesh code.
+// The exact mode factors the projected and shifted tangent. Ignoring the
+// permutation, z = L^T (u - origin) and grad_z = L^-1 grad_u. The factor
+// stays fixed during each optimizer call. The mesh supplies physical forces.
 // The diagonal mode stores only positive stiffness entries for ALGLIB's native
 // diagonal preconditioner. It leaves displacement coordinates unchanged.
 class StiffnessPreconditioner {
 public:
   explicit StiffnessPreconditioner(
-      SparseBackend backend = SparseCholesky::defaultBackend()) : factor(backend) {}
+      SparseBackend backend = SparseCholesky::defaultBackend())
+      : backend(backend), factor(backend) {}
   bool build(const Mesh &mesh, const alglib::real_1d_array &physical,
              PreconditionerKind kind = PreconditionerKind::ExactTangent);
   bool compatibleWith(
@@ -42,6 +52,7 @@ public:
   const alglib::real_1d_array &diagonalValues() const { return diagonal; }
   int activeDofs() const { return tangent.nrActiveDofs; }
   double diagonalShift() const { return shift; }
+  SparseBackend sparseBackend() const { return backend; }
   double maxDisplacementSinceBuild(const alglib::real_1d_array &physical) const;
 
   // Recenter each solve without refactorizing. In particular, a node pinned to
@@ -56,6 +67,7 @@ public:
 
 private:
   TangentStiffnessSystem tangent;
+  SparseBackend backend;
   SparseCholesky factor;
   Eigen::VectorXd origin;
   Eigen::VectorXd buildOrigin;

@@ -132,6 +132,8 @@ static bool angleEdgesAreCompatible(const TElement &e1, const TElement &e2) {
   const auto e1Co = e1.getCoNodesByIndex();
   const auto e2Co = e2.getCoNodesByIndex();
 
+  // Match the original endpoints before checking whether their periodic images
+  // align.
   if (e1Co[0]->referenceId.i != e2Co[0]->referenceId.i ||
       e1Co[1]->referenceId.i != e2Co[1]->referenceId.i) {
     return false;
@@ -148,6 +150,7 @@ static void addToEdgeTwinLookup(EdgeTwinLookup &lookup,
   const Mesh::EdgeKey angleEdge = getCurrentAngleEdgeKey(e);
   EdgeTwinEntry &entry = lookup[angleEdge];
 
+  // Each element may occupy only one slot in the edge lookup.
   if (entry.firstElementIndex == e.eIndex ||
       entry.secondElementIndex == e.eIndex) {
     throw std::runtime_error(
@@ -254,6 +257,8 @@ static int findTwinFromLookup(const EdgeTwinLookup &lookup,
       elementPtrOrNull(elements, entry.firstElementIndex);
   const TElement *secondElement =
       elementPtrOrNull(elements, entry.secondElementIndex);
+  // A lookup-key match can represent a different periodic edge. Skip it when
+  // neither entry is compatible.
   if (firstElement != nullptr && secondElement != nullptr &&
       !angleEdgesAreCompatible(e, *firstElement) &&
       !angleEdgesAreCompatible(e, *secondElement)) {
@@ -410,6 +415,7 @@ void Mesh::flipEdge(TElement &e1, TElement &e2) {
 
   const int e1i = e1.eIndex;
   const int e2i = e2.eIndex;
+  // Both element slots must exist before rebuilding an edge-flip pair.
   if (e1i < 0 || e2i < 0 || e1i >= nrElements || e2i >= nrElements) {
     throw std::runtime_error("Mesh::flipEdge: invalid element indices.");
   }

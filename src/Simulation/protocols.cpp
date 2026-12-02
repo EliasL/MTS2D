@@ -49,6 +49,8 @@ ScheduledStep nextStep(const Config &config,
   const size_t index = config.repeat
       ? static_cast<size_t>(std::fmod(std::fmod(segment, directions.size()) + directions.size(), directions.size()))
       : static_cast<size_t>(std::max(0.0, std::min(segment, last)));
+  // Shorten a step at the next direction change. The final direction of a
+  // nonrepeating path can continue.
   if (config.repeat || segment < last) {
     amount = std::min(amount, (segment + 1) * config.segmentLoad - load);
   }
@@ -62,12 +64,15 @@ void validateProtocolConfig(const Config &config) {
     throw std::invalid_argument("conti_beta must be finite and conti_kappa must be finite and nonnegative.");
   }
   if (!config.initialMeshSha256.empty()) {
+    // The initial mesh checksum is stored as lowercase hexadecimal.
     if (config.initialMeshSha256.size() != 64 ||
         config.initialMeshSha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
       throw std::invalid_argument("initialMeshSha256 must be a lowercase SHA-256 checksum.");
     }
   }
   loadingChoice(config.loading);
+  // Check the mode names before validating combinations of boundary and
+  // deformation settings.
   if (config.deformation != "simpleShear" && config.deformation != "directDisplacement" &&
       config.deformation != "sequentialSlip" && !isAxialDeformation(config) &&
       !config.usesIndentation()) {
@@ -83,6 +88,8 @@ void validateProtocolConfig(const Config &config) {
   }
   validateRectangleBoundary(config);
   if (config.usesIndentation()) {
+    // Indentation advances a single punch path against a fixed base and relaxes
+    // at each increment.
     if (config.boundary != "fixedBottom" || config.rows < 2 || config.cols < 2 ||
         config.loading != "relaxation" ||
         config.segmentLoad != 0 || config.repeat) {
@@ -91,6 +98,7 @@ void validateProtocolConfig(const Config &config) {
     }
     const double height = (config.rows - 1) *
         (usesTriangularReference(config.energyFunction) ? std::sqrt(3.0) / 2 : 1);
+    // Keep both the starting and final punch depths within the sample height.
     if (!finiteValue(config.indenterRadius) || config.indenterRadius <= 0 ||
         config.startLoad < 0 || config.loadIncrement <= 0 || config.startLoad + config.totalLoad >= height) {
       throw std::invalid_argument("Nanoindentation requires a positive radius and increment, a nonnegative "
@@ -99,18 +107,24 @@ void validateProtocolConfig(const Config &config) {
     if (config.indentationContact != "penalty" && config.indentationContact != "projection") {
       throw std::invalid_argument("indentationContact must be penalty or projection.");
     }
-  } else if (config.boundary == "fixedBottom" || config.indenterRadius != 25 ||
-             config.indentationContact != "penalty") {
+  }
+  // Reserve bottom fixation and nondefault contact settings for indentation.
+  else if (config.boundary == "fixedBottom" || config.indenterRadius != 25 ||
+           config.indentationContact != "penalty") {
     throw std::invalid_argument("Indenter settings and fixedBottom require nanoindentation.");
   }
+  // Direct displacement needs a fixed group of nodes to drive.
   if (config.deformation == "directDisplacement" && config.boundary == "periodic") {
     throw std::invalid_argument("directDisplacement needs driven fixed nodes: use anchored, periodicAnchored, or fixed.");
   }
   const auto directions = directionSequence(config);
   if (config.deformation == "sequentialSlip") {
+    // Sequential slip needs anchored edges and enough nodes to split an edge.
     if (config.boundary != "anchored" || config.rows < 2 || config.cols < 2) {
       throw std::invalid_argument("sequentialSlip requires an anchored mesh of at least 2 by 2 nodes.");
     }
+    // Each slip entry consumes one unit of load. Run the entire sequence
+    // without an early stopping target.
     if (config.startLoad != 0 || config.segmentLoad != 1 || config.repeat ||
         config.totalLoad != directions.size() || config.loadIncrement <= 0 ||
         config.stopAfterSteps || config.stopAfterPlasticSteps || config.stopAfterElasticSteps ||
@@ -122,13 +136,17 @@ void validateProtocolConfig(const Config &config) {
   if (!(config.loadIncrement != 0 && std::abs(config.loadIncrement) <= DBL_MAX)) {
     throw std::invalid_argument("loadIncrement must be nonzero and bounded.");
   }
+  // Validate the load interval before adding its length to the starting load.
   if (!(finiteValue(config.startLoad) && config.totalLoad >= 0 &&
         config.startLoad <= DBL_MAX - config.totalLoad)) {
     throw std::invalid_argument("startLoad must be finite and totalLoad nonnegative with a bounded sum.");
   }
+  // A positive budget must change the stored load at floating-point precision.
   if (config.totalLoad > 0 && config.startLoad + config.totalLoad <= config.startLoad) {
     throw std::invalid_argument("totalLoad is too small to advance from startLoad.");
   }
+  // Affine axial loading uses one direction and must leave a positive final
+  // stretch.
   if (isAxialDeformation(config) && !config.usesRectangleBoundary() &&
       ((config.boundary != "periodic" && config.boundary != "fixed") ||
        directions.size() != 1 || directions.front().sign < 0 || config.repeat ||
@@ -143,6 +161,7 @@ void validateProtocolConfig(const Config &config) {
   if (config.repeat && !(config.segmentLoad * directions.size() <= DBL_MAX)) {
     throw std::invalid_argument("The loading sequence has an invalid period.");
   }
+  // A segment length determines when to switch directions or wrap the sequence.
   if ((directions.size() > 1 || config.repeat) && config.segmentLoad == 0) {
     throw std::invalid_argument("Multiple/repeated directions need segmentLoad > 0.");
   }
@@ -162,11 +181,14 @@ void validateProtocolConfig(const Config &config) {
   if (!finiteValue(config.stepEnergyTolerance) || config.stepEnergyTolerance < 0) {
     throw std::invalid_argument("stepEnergyTolerance must be finite and nonnegative.");
   }
+  // The plastic and elastic step classifier assumes relaxed square lattice
+  // shear.
   if ((config.stopAfterPlasticSteps || config.stopAfterElasticSteps) &&
       (config.loading != "relaxation" || config.deformation != "simpleShear" ||
        config.energyFunction != "contiSquare")) {
     throw std::invalid_argument("Plastic/elastic targets require relaxation, simpleShear and contiSquare.");
   }
+  // The classifier's reference shear modulus uses the contiSquare preset.
   if ((config.stopAfterPlasticSteps || config.stopAfterElasticSteps) &&
       config.conti_beta != 0 && config.conti_beta != -0.25) {
     throw std::invalid_argument("Plastic/elastic targets require the contiSquare preset beta of -0.25.");
@@ -175,6 +197,8 @@ void validateProtocolConfig(const Config &config) {
       !(config.energyDropThreshold >= 0 && config.energyDropThreshold <= DBL_MAX)) {
     throw std::invalid_argument("Checkpoint interval and energy-drop threshold must be nonnegative.");
   }
+  // Validate the snapshot frequency and prevent overflow in the requested
+  // snapshot count.
   if (!finiteValue(config.vtuFilesPerUnitLoad) || config.vtuFilesPerUnitLoad < 0 ||
       (config.writeMeshVTUs && config.vtuFilesPerUnitLoad == 0) ||
       !finiteValue(config.vtuFilesPerUnitLoad * config.totalLoad)) {
@@ -211,8 +235,12 @@ void previewInitialMesh(const Config &config, const std::string &output) {
   const double proposedLoad = config.startLoad + previewIncrement;
   if (config.deformation == "simpleShear" && config.segmentLoad > 0) {
     applyPreviewShear(mesh, config, directions, proposedLoad);
-  } else if (!config.usesIndentation() &&
-      !(config.deformation == "compression" && !config.usesRectangleBoundary() && proposedLoad >= 1)) {
+  }
+  // Skip the generic preview for indentation or affine compression that
+  // would reach zero stretch.
+  else if (!config.usesIndentation() &&
+           !(config.deformation == "compression" && !config.usesRectangleBoundary() &&
+             proposedLoad >= 1)) {
     const auto scheduled = nextStep(config, directions, config.startLoad, proposedLoad);
     const double sign = config.loadIncrement < 0 ? -1 : 1;
     const double stretch = isAxialDeformation(config) && !config.usesRectangleBoundary()
@@ -229,6 +257,8 @@ std::shared_ptr<Simulation> runSimulationProtocol(
     double makeDumpAt) {
   validateProtocolConfig(config);
   if (!simulation) validateDrivenEdgeConstraint(config);
+  // Triangular reconnection can compromise the recorded deformation history
+  // even when the run proceeds.
   if (usesTriangularReference(config.energyFunction) && config.reconnectionMethod != "none") {
     std::cerr << "Warning: T is unreliable for deformation history after triangular reconnection.\n";
   }
@@ -288,8 +318,10 @@ std::shared_ptr<Simulation> runSimulationProtocol(
     if (!(scheduled.amount > 0 && nextLoad > s.mesh.load)) {
       throw std::runtime_error("Loading step is too small to advance the saved load.");
     }
-    if (config.checkpointInterval > 0 && s.mesh.loadSteps % config.checkpointInterval == 0) {
-      // Keep alternating checkpoints from before the next deformation step.
+    // At each configured interval, preserve the pre-step state in one of two
+    // alternating checkpoint slots.
+    if (config.checkpointInterval > 0 &&
+        s.mesh.loadSteps % config.checkpointInterval == 0) {
       const int slot = (s.mesh.loadSteps / config.checkpointInterval) % 2;
       s.saveSimulation("checkpoint_" + std::to_string(slot));
     }

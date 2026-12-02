@@ -451,6 +451,8 @@ int TElement::getElementTwin(const Mesh &mesh) const {
       if (elementFromNode1 == elementFromNode2) {
         const TElement &twin = mesh.elements[elementFromNode1];
         auto tCoAngles = twin.getCoNodesByIndex();
+        // The neighboring element is the twin only if it uses the shared edge
+        // opposite its own angle node.
         if ((tCoAngles[0]->referenceId == coAngleNodes[0]->referenceId) &&
             (tCoAngles[1]->referenceId == coAngleNodes[1]->referenceId)) {
           return elementFromNode1;
@@ -872,6 +874,7 @@ closestSquareReferenceNodes(const std::array<GhostNode, 3> &nodes) {
   const Vector2d u = nodes[co1Index].pos - nodes[currentAngleNode].pos;
   const Vector2d v = nodes[co2Index].pos - nodes[currentAngleNode].pos;
   const double currentDet = u.x() * v.y() - u.y() * v.x();
+  // Reject near-zero signed area relative to the triangle's edge lengths.
   if (std::abs(currentDet) <
       1e-12 * std::max({1.0, u.squaredNorm(), v.squaredNorm()})) {
     throw std::runtime_error(

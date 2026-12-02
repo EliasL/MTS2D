@@ -109,13 +109,25 @@ sparse matrix or Cholesky factorization. Very small or negative diagonal entries
 are floored at `1e-8` times the larger of one and the largest absolute diagonal
 entry, since ALGLIB requires positive values.
 
-Both modes use the same rebuild policy. By default, the preconditioner is reused
+The sparse mode clamps negative eigenvalues of each element's
+deformation-gradient tangent before assembly. It starts with a diagonal shift
+of `1e-6` times the mean assembled diagonal, with a positive floor and bounded
+shift retries. For periodic meshes without contact, the shift regularizes
+rigid translations. Other meshes retain translation pins where needed.
+
+Both modes use the same pre-solve rebuild policy. By default, the preconditioner is reused
 until nodal displacement since its construction
 reaches `preconditionerDisplacementThreshold=0.05`. Set
 `preconditionerUpdate=every` to rebuild before each minimization, or `frozen` to
 reuse it until the mesh connectivity or free-node layout changes. It is always
-held fixed during a minimization. If exact-tangent factorization fails even after
-diagonal shifts, that solve uses ordinary minimization.
+held fixed during each optimizer call. If the initial exact-tangent factorization
+fails after diagonal shifts, the solve uses ordinary minimization.
+
+In exact-tangent L-BFGS with `adaptive` or `every`, an optimizer stall above
+`epsR` can trigger up to three rebuilds from the returned physical iterate.
+The iteration limit applies across all attempts. The `preconditioner` record in
+`termination.json` reports cumulative exact-tangent L-BFGS solves, stall restarts,
+solves recovered by a restart, and solves ending above the force tolerance.
 
 ### Tangent factorization backends
 
@@ -133,8 +145,9 @@ Eigen-only executable raises an error.
 `-DMTS_ENABLE_CHOLMOD=OFF -DMTS_TANGENT_BACKEND=EIGEN`
 omits SuiteSparse and the BLAS/LAPACK dependency entirely.
 
-Both backends use the same assembled tangent, translation pins, diagonal-shift
-sequence and optimizer. Symbolic analysis is reused across shift retries.
+Both backends use the same assembled tangent, translation handling, diagonal-shift
+sequence and optimizer. Symbolic analysis is reused while the sparsity pattern
+is unchanged.
 Different fill-reducing permutations produce different transformed coordinates;
 compare physical solutions, forces and energies rather than transformed vectors.
 
@@ -146,11 +159,12 @@ cmake --build build/release --target benchmark_tangent --parallel 2
 ./build/release/benchmark_tangent 100 3
 ```
 
-The arguments are the square mesh size and number of repeats. The CSV output
-separates assembly, symbolic analysis, numerical factorization and repeated
-coordinate/gradient half-solves; reported timings are medians. Both backends use
-the same matrix and right-hand side, and the benchmark checks physical solution
-agreement and residuals. It is not run by the test suite. Control BLAS threads
+The arguments are the square mesh size, number of repeats, and optional
+assembly mode (`projected` by default, or `raw`). The CSV reports median times
+for assembly, symbolic analysis, numerical factorization, numerical refactorization,
+and pairs of triangular solves. It compares Eigen and two CHOLMOD ordering
+policies on the same matrix and checks their physical solutions and residuals.
+Control BLAS threads
 through the chosen provider (for example `OPENBLAS_NUM_THREADS=1` for OpenBLAS or
 `VECLIB_MAXIMUM_THREADS=1` for Accelerate), particularly when running several
 simulations concurrently. CMake's `BLA_VENDOR` option can select a BLAS provider.
